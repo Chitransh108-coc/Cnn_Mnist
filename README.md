@@ -1,5 +1,8 @@
 # CNN from Scratch on MNIST 🧠
-Author: Chitransh Gangwar
+**Author: Chitransh Gangwar**
+
+--
+
 A Python implementation of a Convolutional Neural Network (CNN) built from scratch to classify handwritten digits from the **MNIST** dataset.
 
 ---
