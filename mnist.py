@@ -7,13 +7,6 @@ Original file is located at
     https://colab.research.google.com/drive/14t4SCXrGc7j9-AaPgaKtEb7ugBtbix4M
 """
 
-import tensorflow as tf
-print("Num GPUs available:", len(tf.config.list_physical_devices('GPU')))
-if tf.config.list_physical_devices('GPU'):
-    print('Default GPU Device: {}'.format(tf.test.gpu_device_name()))
-else:
-    print("Please install GPU version of TF")
-
 # Commented out IPython magic to ensure Python compatibility.
 # %load_ext tensorboard
 # %tensorboard --logdir logs
@@ -21,10 +14,17 @@ else:
 import os
 import datetime
 import numpy as np
-import tensorflow as tf
 import matplotlib.pyplot as plt
 import seaborn as sns
 from sklearn.metrics import confusion_matrix
+import tensorflow as tf
+
+# Check GPU availability
+print("Num GPUs available:", len(tf.config.list_physical_devices('GPU')))
+if tf.config.list_physical_devices('GPU'):
+    print('Default GPU Device: {}'.format(tf.test.gpu_device_name()))
+else:
+    print("Please install GPU version of TF")
 
 os.environ['TF_GPU_ALLOCATOR'] = 'cuda_malloc_async'# Force TensorFlow to optimize its internal GPU memory management
 
@@ -52,13 +52,13 @@ weight_init = tf.keras.initializers.HeNormal()
 bias_init = tf.keras.initializers.Zeros()
 
 # ==========================================
-# 0. Load and Preprocess Data Globally using tf.data pipeline0
+# 0. Load and Preprocess Data Globally using tf.data pipeline
 # ==========================================
 print("Loading data...")
 mnist = tf.keras.datasets.mnist
 (x_train_raw, y_train_raw), (x_test_raw, y_test_raw) = mnist.load_data()
 
-# NOT_Normalize[b/c .convert_image_dtype()] and expand dimensions
+# Normalize to [0, 1] range and expand dimensions for CNN input
 x_train_processed = np.expand_dims(x_train_raw, axis=-1).astype(np.float32) / 255.0
 x_test_processed = np.expand_dims(x_test_raw, axis=-1).astype(np.float32) / 255.0
 
@@ -77,8 +77,8 @@ test_dataset = tf.data.Dataset.from_tensor_slices((x_test_processed, y_test_raw)
 test_dataset = test_dataset.batch(BATCH_SIZE)
 test_dataset = test_dataset.prefetch(AUTOTUNE)
 
-# Assign back to original variable names for compatibility with the rest of the code
-x_train, y_train = x_train_processed, y_train_raw # Keep these for now if needed by other functions
+# Keep processed data for evaluation functions
+x_train, y_train = x_train_processed, y_train_raw
 x_test, y_test = x_test_processed, y_test_raw
 
 # Global Learning Rate Scheduler Definition
@@ -91,7 +91,36 @@ lr_scheduler = tf.keras.callbacks.ReduceLROnPlateau(
 )
 
 # ==========================================
-# 1. UPGRADED CNN TRAINING MECHANISM
+# 1. Helper Function: Residual Block
+# ==========================================
+def create_residual_block(x, filters, dropout_rate=0.3, weight_init=None, bias_init=None):
+    """Create a residual block with Conv2D, BatchNorm, and pooling."""
+    # Shortcut connection
+    shortcut = tf.keras.layers.Conv2D(filters, kernel_size=1, padding='same', 
+                                     kernel_initializer=weight_init, bias_initializer=bias_init)(x)
+    shortcut = tf.keras.layers.BatchNormalization()(shortcut)
+    
+    # Main path: 3 Conv2D layers with BatchNorm
+    x = tf.keras.layers.Conv2D(filters, kernel_size=3, activation='relu', padding='same',
+                              kernel_initializer=weight_init, bias_initializer=bias_init)(x)
+    x = tf.keras.layers.BatchNormalization()(x)
+    x = tf.keras.layers.Conv2D(filters, kernel_size=3, activation='relu', padding='same',
+                              kernel_initializer=weight_init, bias_initializer=bias_init)(x)
+    x = tf.keras.layers.BatchNormalization()(x)
+    x = tf.keras.layers.Conv2D(filters, kernel_size=3, padding='same',
+                              kernel_initializer=weight_init, bias_initializer=bias_init)(x)
+    x = tf.keras.layers.BatchNormalization()(x)
+    
+    # Add shortcut and apply activation
+    x = tf.keras.layers.add([shortcut, x])
+    x = tf.keras.layers.MaxPooling2D((2, 2))(x)
+    x = tf.keras.layers.ReLU()(x)
+    x = tf.keras.layers.Dropout(dropout_rate)(x)
+    
+    return x
+
+# ==========================================
+# 2. UPGRADED CNN TRAINING MECHANISM
 # ==========================================
 def train_and_save_cnn(train_dataset, test_dataset):
     print("Building Convolutional Neural Network (CNN)...")
@@ -105,59 +134,10 @@ def train_and_save_cnn(train_dataset, test_dataset):
     x = tf.keras.layers.RandomTranslation(height_factor=0.07, width_factor=0.07, fill_mode='constant', fill_value=0.0)(x) # Add RandomTranslation
     x = tf.keras.layers.RandomZoom(height_factor=0.07, width_factor=0.07)(x)
 
-    # --- Feature Extraction Layer 1 ---
-
-    #Residual Connection
-    shortcut = tf.keras.layers.Conv2D(32, kernel_size=1, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    shortcut = tf.keras.layers.BatchNormalization()(shortcut)
-
-    x = tf.keras.layers.Conv2D(32, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(32, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(32, kernel_size=3, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x) # Removed strides=2
-    x = tf.keras.layers.BatchNormalization()(x)
-
-    x = tf.keras.layers.add([shortcut, x])
-    x = tf.keras.layers.MaxPooling2D((2, 2))(x)
-    x = tf.keras.layers.ReLU()(x) # Saved 75% Activation Compute Cycles
-    x = tf.keras.layers.Dropout(0.25)(x) # Stabilizes parallel pathway nodes
-
-    # --- Feature Extraction Layer 2 ---
-
-    #Residual Connection
-    shortcut = tf.keras.layers.Conv2D(64, kernel_size=1, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    shortcut = tf.keras.layers.BatchNormalization()(shortcut)
-
-    x = tf.keras.layers.Conv2D(64, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(64, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(64, kernel_size=3, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x) # Removed strides=2
-    x = tf.keras.layers.BatchNormalization()(x)
-
-    x = tf.keras.layers.add([shortcut, x])
-    x = tf.keras.layers.MaxPooling2D((2, 2))(x)
-    x = tf.keras.layers.ReLU()(x) # Saved 75% Activation Compute Cycles
-    x = tf.keras.layers.Dropout(0.3)(x) # Stabilizes parallel pathway nodes
-
-    # --- Feature Extraction Layer 3 ---
-
-    #Residual Connection
-    shortcut = tf.keras.layers.Conv2D(128, kernel_size=1, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    shortcut = tf.keras.layers.BatchNormalization()(shortcut)
-
-    x = tf.keras.layers.Conv2D(128, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(128, kernel_size=3, activation='relu', padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x)
-    x = tf.keras.layers.BatchNormalization()(x)
-    x = tf.keras.layers.Conv2D(128, kernel_size=3, padding='same', kernel_initializer=weight_init, bias_initializer=bias_init)(x) # Removed strides=2
-    x = tf.keras.layers.BatchNormalization()(x)
-
-    x = tf.keras.layers.add([shortcut, x])
-    x = tf.keras.layers.MaxPooling2D((2, 2))(x)
-    x = tf.keras.layers.ReLU()(x) # Saved 75% Activation Compute Cycles
-    x = tf.keras.layers.Dropout(0.3)(x) # Stabilizes parallel pathway nodes
+    # --- Feature Extraction Layers using Residual Blocks ---
+    x = create_residual_block(x, filters=32, dropout_rate=0.25, weight_init=weight_init, bias_init=bias_init)
+    x = create_residual_block(x, filters=64, dropout_rate=0.3, weight_init=weight_init, bias_init=bias_init)
+    x = create_residual_block(x, filters=128, dropout_rate=0.3, weight_init=weight_init, bias_init=bias_init)
 
     # Global Average Pooling prevents parameter explosion compared to Flatten
     x = tf.keras.layers.GlobalAveragePooling2D()(x)
@@ -190,7 +170,7 @@ def train_and_save_cnn(train_dataset, test_dataset):
         optimizer=tf.keras.optimizers.Adam(learning_rate=scaled_lr),
         loss='sparse_categorical_crossentropy',
         metrics=['accuracy'],
-        jit_compile=False # Activates XLA compilation
+        jit_compile=False # Data augmentation incompatible with XLA compilation
     )
 
     # Removed early stopping to train for all epochs to observe potential double descent
@@ -213,9 +193,9 @@ def train_and_save_cnn(train_dataset, test_dataset):
     return model, history
 
 # ==========================================
-# 2. Plotting Training History
+# 3. Plotting Training History
 # ==========================================
-def plot_training_history(history):
+def plot_training_history(history=None):
     if history is None:
         print("No training history to plot.")
         return
@@ -247,7 +227,7 @@ def plot_training_history(history):
     plt.show()
 
 # ==========================================
-# 3. Evaluate Model with Confusion Matrix
+# 4. Evaluate Model with Confusion Matrix
 # ==========================================
 def evaluate_and_plot_confusion_matrix(model, x_test, y_test):
     print("\nEvaluating model performance...")
@@ -293,8 +273,25 @@ def display_misclassified_images(model, x_test, y_test, num_images=10):
     plt.show()
 
 # ==========================================
-# Main Execution Flow
+# 5. Main Execution Flow
 # ==========================================
+def evaluate_model(model, phase_name=""):
+    """Unified evaluation function for both initial and fine-tuned models."""
+    if phase_name:
+        print(f"\n{'='*50}")
+        print(f"{phase_name}")
+        print(f"{'='*50}")
+    
+    # Plot training history if available
+    plot_training_history(phase_name if phase_name else None)
+    
+    # Evaluate and plot confusion matrix
+    evaluate_and_plot_confusion_matrix(model, x_test, y_test)
+    
+    # Display misclassified images
+    display_misclassified_images(model, x_test, y_test, num_images=10)
+
+# Load or train the model
 if os.path.exists(MODEL_PATH):
     print("Loading saved CNN model...")
     model = tf.keras.models.load_model(MODEL_PATH)
@@ -302,68 +299,34 @@ if os.path.exists(MODEL_PATH):
 else:
     model, history = train_and_save_cnn(train_dataset, test_dataset)
 
-# Plot training history if available
-plot_training_history(history)
+# Evaluate initial model
+evaluate_model(model, "INITIAL MODEL EVALUATION")
 
-# Evaluate and plot confusion matrix
-evaluate_and_plot_confusion_matrix(model, x_test, y_test)
-
-# Call the function to display misclassified images after evaluation
-display_misclassified_images(model, x_test, y_test, num_images=10)
-
-"""## Fine-Tuning the Existing Model
-
-To fine-tune the `cnn_digit_model.keras`, we'll load the saved model, recompile it with a potentially lower learning rate (to make smaller adjustments to the already learned weights), and then train it for a few more epochs.
-"""
-
-# It's good practice to recompile the model before fine-tuning, especially if you want to change optimizers or learning rates.
-# Let's set a smaller learning rate for fine-tuning.
+# ==========================================
+# Fine-Tuning the Existing Model
+# ==========================================
+print("\nPreparing for fine-tuning...")
 fine_tune_lr = 0.0001
 
 model.compile(
     optimizer=tf.keras.optimizers.Adam(learning_rate=fine_tune_lr),
     loss='sparse_categorical_crossentropy',
     metrics=['accuracy'],
-    jit_compile=True # Keep XLA compilation active
+    jit_compile=True # XLA compilation safe without data augmentation
 )
 
-print(f"Model recompiled with a learning rate of {fine_tune_lr}")
-
-# Train the model for additional epochs for fine-tuning.
-# We'll use the same training and test datasets.
-
+print(f"Model recompiled with learning rate: {fine_tune_lr}")
 print("Starting fine-tuning for additional epochs...")
+
 fine_tune_history = model.fit(
     train_dataset,
-    epochs=10, # Train for 10 more epochs
+    epochs=10,
     validation_data=test_dataset,
     callbacks=[lr_scheduler, tensorboard_callback]
 )
 
-# Save the fine-tuned model, optionally with a different name if you want to keep the original
 model.save("cnn_digit_model_fine_tuned.keras")
 print("Fine-tuned model saved to cnn_digit_model_fine_tuned.keras!")
 
-"""## Plotting Fine-Tuning History
-
-Let's visualize the training and validation metrics for the fine-tuning phase.
-"""
-
-# Plot the training history from the fine-tuning phase
-plot_training_history(fine_tune_history)
-
-"""## Re-evaluating the Fine-Tuned Model
-
-Now, let's evaluate the performance of the fine-tuned model and visualize the updated confusion matrix.
-"""
-
-# Evaluate and plot confusion matrix for the fine-tuned model
-evaluate_and_plot_confusion_matrix(model, x_test, y_test)
-
-"""## Displaying Misclassified Images after Fine-Tuning
-
-Let's see if the fine-tuning helped reduce the number of misclassified images or changed which images are misclassified.
-"""
-
-# Display misclassified images from the fine-tuned model
-display_misclassified_images(model, x_test, y_test, num_images=10)
+# Evaluate fine-tuned model
+evaluate_model(model, "FINE-TUNED MODEL EVALUATION")
